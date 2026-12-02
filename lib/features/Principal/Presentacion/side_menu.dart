@@ -99,14 +99,12 @@ class _SideMenuState extends State<SideMenu> {
                   GestureDetector(
                     onTap: () async {
                       showGlobalAppBar = true;
-                      /*final loginRemoteDataSource = AuthRemoteDataSource();
-                      final loginModel = await loginRemoteDataSource.login(
-                        email: 'angels.cutipasamayani@gmail.com',
-                        password: 'mFb43TADKUVuyCu@',
-                      );*/
-                      _navigateTo('https://bullyapp.com.pe/login');
+                      final targetUrl = isLoggedIn
+                          ? 'https://bullyapp.com.pe/dashboard'
+                          : 'https://bullyapp.com.pe/login';
+                      _navigateTo(targetUrl);
                       Navigator.of(context).pop();
-                      debugPrint('Iniciar Sesión pulsado');
+                      debugPrint('${widget.btnTextLogin} pulsado -> $targetUrl');
                     },
                     child: Container(
                       width: double.infinity,

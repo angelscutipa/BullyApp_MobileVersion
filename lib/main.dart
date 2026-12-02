@@ -10,19 +10,23 @@ import 'features/onboarding/presentation/pages/onboarding_page.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ]);
   SystemChrome.setSystemUIOverlayStyle(AppTheme.systemOverlayStyle);
 
   // Inicializar Firebase y registrar handler background antes de runApp
   await Firebase.initializeApp();
   FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
+  // Inicializar notificaciones y WorkManager antes de cargar la UI
+  await NotificationService.instance.initialize();
+
   final prefs = await SharedPreferences.getInstance();
   final bool isFirstTime = prefs.getBool('is_first_time') ?? true;
 
   runApp(MyApp(isFirstTime: isFirstTime));
-
-  // Inicializar notificaciones inmediatamente tras lanzar la UI
-  NotificationService.instance.initialize();
 }
 
 class MyApp extends StatelessWidget {

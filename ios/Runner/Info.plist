@@ -56,15 +56,11 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NFCReaderUsageDescription</key>
 	<string>Necesitamos acceso al NFC para leer las tarjetas y microchips.</string>
@@ -87,6 +83,21 @@
 	<array>
 		<string>fetch</string>
 		<string>remote-notification</string>
+	</array>
+	<key>GIDClientID</key>
+	<string>1058329572231-set57h6b1qqp7a9qgvflcrolrph1nksf.apps.googleusercontent.com</string>
+	<key>GIDServerClientID</key>
+	<string>1058329572231-5bn3nva45vp3salts6pmos2an4pvf961.apps.googleusercontent.com</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.1058329572231-set57h6b1qqp7a9qgvflcrolrph1nksf</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

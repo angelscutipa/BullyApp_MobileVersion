@@ -1,11 +1,89 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/widgets.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:workmanager/workmanager.dart';
+
+const String vaccineReminderTaskKey = 'vaccine_reminder_task';
+
+/// Dispatcher global en segundo plano para WorkManager (Android).
+@pragma('vm:entry-point')
+void callbackDispatcher() {
+  Workmanager().executeTask((task, inputData) async {
+    try {
+      WidgetsFlutterBinding.ensureInitialized();
+
+      if (kDebugMode) {
+        print("⚙️ [WORKMANAGER] Tarea despertada en segundo plano: $task, Input: $inputData");
+      }
+
+      final int dogId = inputData?['dogId'] as int? ?? 9999;
+      final String dogName = inputData?['dogName'] as String? ?? 'tu ejemplar';
+
+      final FlutterLocalNotificationsPlugin localNotifications =
+          FlutterLocalNotificationsPlugin();
+
+      const androidSettings = AndroidInitializationSettings('@mipmap/launcher_icon');
+      const iosSettings = DarwinInitializationSettings();
+      const initSettings = InitializationSettings(android: androidSettings, iOS: iosSettings);
+
+      await localNotifications.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          if (response.payload != null && response.payload!.isNotEmpty) {
+            try {
+              final Map<String, dynamic> data =
+                  Map<String, dynamic>.from(jsonDecode(response.payload!));
+              NotificationService.instance._processPayloadData(data);
+            } catch (_) {}
+          }
+        },
+      );
+
+      const notificationDetails = NotificationDetails(
+        android: AndroidNotificationDetails(
+          'high_importance_channel',
+          'Notificaciones Importantes',
+          channelDescription: 'Canal principal para notificaciones de Bully App',
+          importance: Importance.max,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+          playSound: true,
+          enableVibration: true,
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      );
+
+      final String payloadStr = jsonEncode({'animal_id': dogId});
+
+      await localNotifications.show(
+        dogId.hashCode,
+        '💉 Recordatorio de Vacuna: $dogName',
+        'Es momento de revisar o aplicar la próxima vacuna de $dogName.',
+        notificationDetails,
+        payload: payloadStr,
+      );
+
+      return true;
+    } catch (e) {
+      if (kDebugMode) {
+        print("❌ [WORKMANAGER] Error en callbackDispatcher: $e");
+      }
+      return false;
+    }
+  });
+}
 
 /// Handler global para mensajes recibidos cuando la app está en segundo plano o cerrada.
 @pragma('vm:entry-point')
@@ -33,6 +111,7 @@ class NotificationService {
 
   bool _isInitialized = false;
   static const String _iosApnsEnvPrefsKey = 'fcm_ios_apns_env_v2';
+  final Set<int> _scheduledDogIds = {};
 
   /// Stream para notificar a la UI de URLs de destino al tocar notificaciones
   static final StreamController<String> selectNotificationStream =
@@ -62,6 +141,19 @@ class NotificationService {
     _logStep("PASO 1/9: Iniciando inicialización de NotificationService...", true);
 
     try {
+      // 0. Inicializar zonas horarias
+      tz.initializeTimeZones();
+
+      // 0.5. Inicializar WorkManager en Android
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          await Workmanager().initialize(callbackDispatcher);
+          _logStep("PASO 0.5/9 [Android]: WorkManager inicializado.", true);
+        } catch (e) {
+          _logStep("Error inicializando WorkManager: $e", false);
+        }
+      }
+
       // 1. Asegurar registro de manejador en segundo plano
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       _logStep("PASO 2/9: Handler de segundo plano (Background) listo.", true);
@@ -254,6 +346,17 @@ class NotificationService {
       provisional: false,
     );
 
+    final androidPlugin = _localNotifications.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      try {
+        await androidPlugin.requestNotificationsPermission();
+      } catch (_) {}
+      try {
+        await androidPlugin.requestExactAlarmsPermission();
+      } catch (_) {}
+    }
+
     _logStep(
       "Estado del permiso de notificaciones: ${settings.authorizationStatus}",
       settings.authorizationStatus == AuthorizationStatus.authorized ||
@@ -414,7 +517,7 @@ class NotificationService {
       print("Payload data: $data");
     }
 
-    final dynamic animalId = data['animal_id'];
+    final dynamic animalId = data['animal_id'] ?? data['id'] ?? data['dog_id'];
     if (animalId != null && animalId.toString().trim().isNotEmpty) {
       final String idStr = animalId.toString().trim();
       final String targetUrl = 'https://bullyapp.com.pe/bullys/$idStr';
@@ -428,28 +531,254 @@ class NotificationService {
     }
   }
 
+  /// Consulta si la vacuna de un perro específico ya fue agendada previamente en este dispositivo.
+  Future<bool> isVaccineReminderScheduled(int dogId, {String? vaccineDateStr}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final String? savedDate = prefs.getString('scheduled_vaccine_date_$dogId');
+      if (savedDate == null) return false;
+      if (vaccineDateStr != null) {
+        return savedDate == vaccineDateStr;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Cancela la vacuna agendada previamente para un perro específico.
+  Future<void> cancelVaccineReminder(int dogId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('scheduled_vaccine_date_$dogId');
+      _scheduledDogIds.remove(dogId.hashCode);
+
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await Workmanager().cancelByUniqueName("vaccine_task_$dogId");
+      }
+      await _localNotifications.cancel(dogId.hashCode);
+      if (kDebugMode) {
+        print("🗑️ Recordatorio de vacuna cancelado para dogId: $dogId");
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print("Error al cancelar recordatorio de vacuna: $e");
+      }
+    }
+  }
+
   /// Programa un recordatorio local de vacuna para un perro específico.
   Future<void> scheduleVaccineReminder({
     required int dogId,
     required String dogName,
     required String vaccineDateStr,
+    bool isFallback = false,
   }) async {
     try {
-      DateTime? vaccineDate = DateTime.tryParse(vaccineDateStr);
-      if (vaccineDate == null) return;
+      // Verificar si ya fue programado en SharedPreferences para esta misma fecha
+      final prefs = await SharedPreferences.getInstance();
+      final String prefKey = 'scheduled_vaccine_date_$dogId';
+      final String? previousScheduledDate = prefs.getString(prefKey);
 
-      final scheduledTime = DateTime(
-        vaccineDate.year,
-        vaccineDate.month,
-        vaccineDate.day,
-        9,
-        0,
+      if (!isFallback && previousScheduledDate == vaccineDateStr) {
+        if (kDebugMode) {
+          print("ℹ️ Recordatorio de vacuna ya agendado previamente para $dogName en la fecha $vaccineDateStr (ID: $dogId). Omitiendo duplicado.");
+        }
+        return;
+      }
+
+      tz.Location location;
+      try {
+        location = tz.getLocation('America/Lima');
+      } catch (_) {
+        location = tz.local;
+      }
+
+      DateTime scheduledTime;
+      tz.TZDateTime tzScheduledTime;
+      final Duration testDuration = const Duration(days: 7); // 1 semana (7 días)
+
+      if (isFallback) {
+        if (kDebugMode) {
+          print("⚠️ SIN FECHA DE VACUNA. REGISTRANDO 1 semana (7 días) hacia adelante para $dogName (ID: $dogId)");
+        }
+        final tzNow = tz.TZDateTime.now(location);
+        tzScheduledTime = tzNow.add(testDuration);
+        scheduledTime = DateTime.fromMillisecondsSinceEpoch(tzScheduledTime.millisecondsSinceEpoch);
+      } else {
+        DateTime? vaccineDate = DateTime.tryParse(vaccineDateStr);
+        if (vaccineDate == null) return;
+
+        scheduledTime = DateTime(
+          vaccineDate.year,
+          vaccineDate.month,
+          vaccineDate.day,
+          9,
+          0,
+        );
+        tzScheduledTime = tz.TZDateTime(
+          location,
+          scheduledTime.year,
+          scheduledTime.month,
+          scheduledTime.day,
+          scheduledTime.hour,
+          scheduledTime.minute,
+          scheduledTime.second,
+        );
+      }
+
+      if (tzScheduledTime.isBefore(tz.TZDateTime.now(location))) return;
+
+      const notificationDetails = NotificationDetails(
+        android: AndroidNotificationDetails(
+          'high_importance_channel',
+          'Notificaciones Importantes',
+          channelDescription: 'Canal principal para notificaciones de Bully App',
+          importance: Importance.max,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+          playSound: true,
+          enableVibration: true,
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
       );
 
-      if (scheduledTime.isBefore(DateTime.now())) return;
+      final int notificationId = dogId.hashCode;
+
+      // Evitar reprogramar o reiniciar el temporizador de la alarma si ya se agendó en esta sesión
+      if (_scheduledDogIds.contains(notificationId)) {
+        if (kDebugMode) {
+          print("ℹ️ Recordatorio de vacuna ya agendado previamente para $dogName (ID: $dogId). Omitiendo reprogramación.");
+        }
+        return;
+      }
+      _scheduledDogIds.add(notificationId);
+      await prefs.setString(prefKey, vaccineDateStr);
+
+      // Solicitar permiso de alarmas exactas en Android si está disponible
+      final androidPlugin = _localNotifications.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (androidPlugin != null) {
+        try {
+          await androidPlugin.requestExactAlarmsPermission();
+        } catch (_) {}
+      }
+
+      final String payloadStr = jsonEncode({'animal_id': dogId});
+
+      // Si estamos en modo prueba, enviamos un aviso instantáneo y activamos un Timer en memoria de respaldo
+      if (isFallback) {
+        await _localNotifications.show(
+          99999,
+          '🧪 Recordatorio para $dogName',
+          'Se agendó la vacuna de $dogName para dentro de 1 semana (7 días).',
+          notificationDetails,
+          payload: payloadStr,
+        );
+
+        // Timer de respaldo en memoria si la app sigue activa/minimizada
+        Timer(testDuration, () async {
+          try {
+            await _localNotifications.show(
+              notificationId + 1,
+              '💉 Recordatorio de Vacuna: $dogName',
+              'Es momento de revisar o aplicar la próxima vacuna de $dogName.',
+              notificationDetails,
+              payload: payloadStr,
+            );
+          } catch (_) {}
+        });
+      }
+
+      // Programación en Android mediante WorkManager para sobrevivir al cierre completo de la app
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final Duration delay = tzScheduledTime.difference(tz.TZDateTime.now(location));
+        final Duration initialDelay = delay.isNegative ? Duration.zero : delay;
+
+        try {
+          await Workmanager().registerOneOffTask(
+            "vaccine_task_$dogId",
+            vaccineReminderTaskKey,
+            initialDelay: initialDelay,
+            inputData: {
+              'dogId': dogId,
+              'dogName': dogName,
+            },
+            existingWorkPolicy: isFallback ? ExistingWorkPolicy.replace : ExistingWorkPolicy.keep,
+            constraints: Constraints(
+              networkType: NetworkType.notRequired,
+              requiresBatteryNotLow: false,
+              requiresCharging: false,
+              requiresDeviceIdle: false,
+            ),
+          );
+
+          if (kDebugMode) {
+            print("⚙️ [WORKMANAGER] Tarea agendada en Android con retraso de ${initialDelay.inSeconds}s (ID: $dogId)");
+          }
+        } catch (e) {
+          if (kDebugMode) {
+            print("⚠️ Error registrando tarea en WorkManager: $e");
+          }
+        }
+      }
+
+      try {
+        await _localNotifications.zonedSchedule(
+          notificationId,
+          '💉 Recordatorio de Vacuna: $dogName',
+          'Es momento de revisar o aplicar la próxima vacuna de $dogName.',
+          tzScheduledTime,
+          notificationDetails,
+          payload: payloadStr,
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation:
+              UILocalNotificationDateInterpretation.absoluteTime,
+        );
+      } catch (e) {
+        if (kDebugMode) {
+          print("⚠️ Reintentando zonedSchedule en modo alarmClock debido a: $e");
+        }
+        try {
+          await _localNotifications.zonedSchedule(
+            notificationId,
+            '💉 Recordatorio de Vacuna: $dogName',
+            'Es momento de revisar o aplicar la próxima vacuna de $dogName.',
+            tzScheduledTime,
+            notificationDetails,
+            payload: payloadStr,
+            androidScheduleMode: AndroidScheduleMode.alarmClock,
+            uiLocalNotificationDateInterpretation:
+                UILocalNotificationDateInterpretation.absoluteTime,
+          );
+        } catch (e2) {
+          if (kDebugMode) {
+            print("⚠️ Reintentando zonedSchedule en modo inexacto debido a: $e2");
+          }
+          await _localNotifications.zonedSchedule(
+            notificationId,
+            '💉 Recordatorio de Vacuna: $dogName',
+            'Es momento de revisar o aplicar la próxima vacuna de $dogName.',
+            tzScheduledTime,
+            notificationDetails,
+            payload: payloadStr,
+            androidScheduleMode: AndroidScheduleMode.inexact,
+            uiLocalNotificationDateInterpretation:
+                UILocalNotificationDateInterpretation.absoluteTime,
+          );
+        }
+      }
 
       if (kDebugMode) {
-        print("💉 Recordatorio de vacuna registrado para $dogName el $vaccineDateStr (ID: $dogId)");
+        final formattedTime =
+            "${scheduledTime.hour.toString().padLeft(2, '0')}:${scheduledTime.minute.toString().padLeft(2, '0')}";
+        print(
+          "💉 Recordatorio de vacuna registrado para $dogName el ${scheduledTime.day}/${scheduledTime.month}/${scheduledTime.year} a las $formattedTime (ID: $dogId)",
+        );
       }
     } catch (e) {
       if (kDebugMode) {

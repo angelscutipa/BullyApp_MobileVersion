@@ -31,7 +31,7 @@ class _MenuFooterState extends State<MenuFooter> {
     final Color containerColor = Colors.grey[850]!;
 
     return Container(
-      height: 100,
+      clipBehavior: Clip.none,
       decoration: BoxDecoration(
         color: backgroundColor,
         borderRadius: const BorderRadius.only(
@@ -58,12 +58,12 @@ class _MenuFooterState extends State<MenuFooter> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildNavItem(Icons.person_outline, 'Mi perfil', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/login", false),
+          _buildNavItem(Icons.person_outline, 'Mi perfil', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/management/owners", false),
+          _buildNavItem(Icons.home_outlined, 'Inicio', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/", false),
           _buildNavItem(Icons.pets, 'Dogs', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/bullys", false),
-          _buildNavItem(Icons.home_outlined, 'Criaderos', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/kennels", false),
           _buildNavItem(Icons.fingerprint, 'BullyChip', activeColor, inactiveColor, containerColor, "", true),
+          _buildNavItem(Icons.house_outlined, 'Criaderos', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/kennels", false),
           _buildNavItem(Icons.store_outlined, 'Tienda', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/marketplace", false),
-          _buildNavItem(Icons.info_outline, 'IDRB', activeColor, inactiveColor, containerColor, "https://bullyapp.com.pe/idrb", false),
           _buildNavItem(Icons.more_horiz, 'Más', activeColor, inactiveColor, containerColor, "", false),
         ],
       ),
@@ -92,6 +92,13 @@ class _MenuFooterState extends State<MenuFooter> {
           }
         } else if (label == 'Más') {
           Scaffold.of(context).openEndDrawer();
+        } else if (label == 'Mi perfil') {
+          final targetProfileUrl = isLoggedIn
+              ? "https://bullyapp.com.pe/management/owners"
+              : "https://bullyapp.com.pe/login";
+          showGlobalAppBar = isLoggedIn;
+          _navigateTo(targetProfileUrl);
+          debugPrint('Navegar a: $label ($targetProfileUrl)');
         } else if (url.isNotEmpty) {
           showGlobalAppBar = false; // Oculta el AppBar global al navegar a una URL externa
           _navigateTo(url);

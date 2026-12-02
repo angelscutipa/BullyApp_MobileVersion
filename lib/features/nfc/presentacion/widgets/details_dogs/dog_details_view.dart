@@ -34,11 +34,13 @@ class DogDetailsView extends StatelessWidget {
       final int dogId = dog.id ?? animal?.id ?? 9999;
       final String vaccineDate = dog.nextVaccineDate ??
           DateTime.now().add(const Duration(days: 7)).toIso8601String().split('T')[0];
+      final bool isFallback = dog.hasApiVaccineDate != true;
 
       NotificationService.instance.scheduleVaccineReminder(
         dogId: dogId,
         dogName: dogName,
         vaccineDateStr: vaccineDate,
+        isFallback: isFallback,
       );
     });
 

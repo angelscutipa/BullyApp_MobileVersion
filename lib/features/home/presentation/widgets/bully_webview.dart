@@ -1,10 +1,17 @@
 import 'dart:collection';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/js_injections.dart';
+import '../../../../core/services/google_auth_service.dart';
+import '../../../../core/utils/auth_browser_helper.dart';
+import '../../../auth/data/datasources/login_remote_data_source.dart';
 
 class BullyWebView extends StatelessWidget {
+  static bool _isGoogleSignInInProgress = false;
+
   final String initialUrl;
   final Function(InAppWebViewController) onWebViewCreated;
   final Function(String, InAppWebViewController?) onUrlChanged;
@@ -22,14 +29,33 @@ class BullyWebView extends StatelessWidget {
     this.onTokenReceived,
   });
 
+  bool _isGoogleOAuthUrl(Uri uri) {
+    final String lowerUrl = uri.toString().toLowerCase();
+    final String host = uri.host.toLowerCase();
+    return (lowerUrl.contains("bullyapp.com.pe/auth/google") &&
+            !lowerUrl.contains("/auth/google/callback")) ||
+        host.contains("accounts.google") ||
+        (host.contains("google.com") &&
+            (lowerUrl.contains("oauth") || lowerUrl.contains("signin")));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final int footerSpacerPx =
+        112 + MediaQuery.viewPaddingOf(context).bottom.round();
+    final String footerSpacerScript =
+        JSInjections.footerBottomPadding(footerSpacerPx);
+    final bool isIOS = !kIsWeb && Platform.isIOS;
+
     return InAppWebView(
       initialUrlRequest: URLRequest(
         url: WebUri(initialUrl),
       ),
       initialSettings: InAppWebViewSettings(
-        userAgent: 'Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 BullyAppMobile/1.0',
+        useShouldOverrideUrlLoading: true,
+        userAgent: isIOS
+            ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+            : 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
         javaScriptEnabled: true,
         domStorageEnabled: true,
         databaseEnabled: true,
@@ -37,7 +63,7 @@ class BullyWebView extends StatelessWidget {
         thirdPartyCookiesEnabled: true,
         sharedCookiesEnabled: true,
         supportMultipleWindows: false,
-        javaScriptCanOpenWindowsAutomatically: false,
+        javaScriptCanOpenWindowsAutomatically: true,
         allowsBackForwardNavigationGestures: true,
         transparentBackground: false,
         disableDefaultErrorPage: true,
@@ -51,6 +77,11 @@ class BullyWebView extends StatelessWidget {
       initialUserScripts: UnmodifiableListView<UserScript>([
         UserScript(
           source: JSInjections.hideWebFooter,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+          forMainFrameOnly: true,
+        ),
+        UserScript(
+          source: footerSpacerScript,
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
           forMainFrameOnly: true,
         ),
@@ -84,12 +115,27 @@ class BullyWebView extends StatelessWidget {
           onUrlChanged(url.toString(), controller);
         }
       },
-      onLoadStart: (controller, url) {
+      onLoadStart: (controller, url) async {
         if (url != null) {
+          if (_isGoogleOAuthUrl(url)) {
+            debugPrint("🛡️ [BullyWebView] Respaldo onLoadStart interceptó Google OAuth: $url");
+            await controller.stopLoading();
+            _performNativeGoogleSignIn(controller);
+            return;
+          }
           onErrorOccurred(false);
           onLoadingChanged(true);
           onUrlChanged(url.toString(), controller);
         }
+      },
+      onCreateWindow: (controller, createWindowAction) async {
+        final uri = createWindowAction.request.url;
+        if (uri != null && _isGoogleOAuthUrl(uri)) {
+          debugPrint("🛡️ [BullyWebView] onCreateWindow interceptó Google OAuth: $uri");
+          _performNativeGoogleSignIn(controller);
+          return false;
+        }
+        return false;
       },
       onLoadStop: (controller, url) async {
         if (url != null) {
@@ -105,6 +151,9 @@ class BullyWebView extends StatelessWidget {
 
         // Ocultar Footer Web del sitio
         await controller.evaluateJavascript(source: JSInjections.hideWebFooter);
+
+        // Espacio inferior para que el MenuFooter nativo no oculte contenido
+        await controller.evaluateJavascript(source: footerSpacerScript);
       },
       onReceivedError: (controller, request, error) {
         final typeStr = error.type.toString().toUpperCase();
@@ -147,11 +196,17 @@ class BullyWebView extends StatelessWidget {
           }
         }
 
-        // Permitir rutas de la app y dominios de OAuth (Google, Facebook, Apple)
+        // DETECCIÓN Y AUTENTICACIÓN NATIVA CON GOOGLE
+        // Interceptar intento de navegación a /auth/google o Google OAuth y desplegar el selector nativo de cuentas
+        if (_isGoogleOAuthUrl(uri)) {
+          debugPrint("🛡️ [BullyWebView] shouldOverrideUrlLoading interceptó Google OAuth: $urlStr");
+          _performNativeGoogleSignIn(controller);
+          return NavigationActionPolicy.CANCEL;
+        }
+
+        // Permitir rutas de la app y otros dominios de OAuth (Facebook, Apple)
         const String domain = "bullyapp.com.pe";
-        final bool isOAuthDomain = host.contains("google.com") ||
-            host.contains("accounts.google") ||
-            host.contains("facebook.com") ||
+        final bool isOAuthDomain = host.contains("facebook.com") ||
             host.contains("facebook.net") ||
             host.contains("appleid.apple.com");
 
@@ -168,5 +223,61 @@ class BullyWebView extends StatelessWidget {
         return NavigationActionPolicy.ALLOW;
       },
     );
+  }
+
+  Future<void> _performNativeGoogleSignIn(InAppWebViewController controller) async {
+    if (_isGoogleSignInInProgress) {
+      debugPrint("⏳ [GoogleAuth] Ya existe un inicio de sesión con Google en curso, ignorando llamada duplicada.");
+      return;
+    }
+
+    _isGoogleSignInInProgress = true;
+    onLoadingChanged(true);
+    try {
+      final result = await GoogleAuthService().signIn();
+      if (!result.success) {
+        debugPrint("ℹ️ [GoogleAuth] Cancelado o error: ${result.errorMessage}");
+        onLoadingChanged(false);
+        return;
+      }
+
+      debugPrint("✅ [GoogleAuth] Autenticación nativa exitosa: ${result.email}");
+
+      final authDataSource = AuthRemoteDataSource();
+      final loginResponse = await authDataSource.loginWithGoogle(
+        accessToken: result.accessToken,
+        idToken: result.idToken,
+      );
+
+      if (loginResponse != null && loginResponse.token != null) {
+        final String sanctumToken = loginResponse.token!;
+        debugPrint("🔑 [GoogleAuth] Token Sanctum recibido de /mobile/auth/google: $sanctumToken");
+        onTokenReceived?.call({
+          'token': sanctumToken,
+          'user': loginResponse.user,
+        });
+
+        final String encodedToken = Uri.encodeComponent(sanctumToken);
+        final String bridgeUrl = "https://bullyapp.com.pe/auth/mobile-session?token=$encodedToken";
+        debugPrint("🌐 [GoogleAuth] Iniciando sesión web en WebView vía: $bridgeUrl");
+
+        await controller.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(bridgeUrl),
+            headers: {
+              'Authorization': 'Bearer $sanctumToken',
+            },
+          ),
+        );
+      } else {
+        debugPrint("⚠️ [GoogleAuth] /mobile/auth/google no devolvió un token válido.");
+        onLoadingChanged(false);
+      }
+    } catch (e) {
+      debugPrint("❌ [GoogleAuth] Error procesando login con backend: $e");
+      onLoadingChanged(false);
+    } finally {
+      _isGoogleSignInInProgress = false;
+    }
   }
 }

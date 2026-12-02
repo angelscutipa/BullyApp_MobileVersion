@@ -34,6 +34,7 @@ class DogData {
   final String? gender;
   final String? birthDateFormatted;
   final String? nextVaccineDate;
+  final bool? hasApiVaccineDate;
   final String? registrationNumber;
   final String? registrySource;
   final String? sex;
@@ -55,6 +56,7 @@ class DogData {
     this.gender,
     this.birthDateFormatted,
     this.nextVaccineDate,
+    this.hasApiVaccineDate,
     this.registrationNumber,
     this.registrySource,
     this.sex,
@@ -76,6 +78,7 @@ class DogData {
 
     // Próxima vacuna: si el servidor la envía, la usamos; si no, aplicamos fecha preestablecida (ej. 7 días desde hoy)
     final String? serverVaccineDate = json['next_vaccine_date'] as String? ?? json['next_vaccine'] as String?;
+    final bool hasApiDate = serverVaccineDate != null && serverVaccineDate.trim().isNotEmpty;
     final String resolvedVaccineDate = serverVaccineDate ??
         DateTime.now().add(const Duration(days: 7)).toIso8601String().split('T')[0];
 
@@ -87,6 +90,7 @@ class DogData {
       gender: json['gender'] as String?,
       birthDateFormatted: formattedDate,
       nextVaccineDate: resolvedVaccineDate,
+      hasApiVaccineDate: hasApiDate,
       registrationNumber: json['registration_number'] as String?,
       registrySource: json['registry_source'] as String?,
       sex: json['sex'] as String?,

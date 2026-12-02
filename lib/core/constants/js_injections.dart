@@ -172,4 +172,35 @@ class JSInjections {
       }
     })();
   ''';
+
+  static String footerBottomPadding(int bottomPaddingPx) => '''
+    (function() {
+      function injectFooterSpacer() {
+        let style = document.getElementById('flutter-footer-spacer-style');
+        if (!style) {
+          style = document.createElement('style');
+          style.id = 'flutter-footer-spacer-style';
+        }
+        style.innerHTML = `
+          html {
+            scroll-padding-bottom: ${bottomPaddingPx}px !important;
+          }
+          body {
+            padding-bottom: ${bottomPaddingPx}px !important;
+          }
+        `;
+        if (document.head) {
+          document.head.appendChild(style);
+        } else if (document.documentElement && !style.parentNode) {
+          document.documentElement.appendChild(style);
+        }
+      }
+
+      injectFooterSpacer();
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', injectFooterSpacer);
+      }
+    })();
+  ''';
 }

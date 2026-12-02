@@ -130,9 +130,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  void didChangeAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _syncCookies();
+    } else if (state == AppLifecycleState.resumed) {
+      // Si la app se reanuda debido a la interacción con una notificación, evitar sobreescribir la URL del perro
+      if (NotificationService.pendingTargetUrl != null &&
+          NotificationService.pendingTargetUrl!.isNotEmpty) {
+        return;
+      }
+
+      if (!isLoggedIn) {
+        try {
+          final cookies = await CookieManager.instance().getCookies(
+            url: WebUri("https://bullyapp.com.pe"),
+          );
+          final token = await _authStorage.getToken();
+          bool hasSession = token != null && token.isNotEmpty;
+          if (!hasSession && cookies.isNotEmpty) {
+            hasSession = cookies.any((c) => c.name.startsWith('remember_web'));
+          }
+          if (hasSession && webViewController != null) {
+            await webViewController?.loadUrl(
+              urlRequest: URLRequest(url: WebUri("https://bullyapp.com.pe")),
+            );
+          }
+        } catch (e) {
+          debugPrint("Error al verificar sesión al reanudar app: $e");
+        }
+      }
     }
   }
 
@@ -179,8 +205,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (tokenData['user'] != null) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('cached_user', jsonEncode(tokenData['user']));
+        await prefs.setString('user_data', jsonEncode(tokenData['user']));
       }
-      isLoggedIn = true;
+      if (mounted) {
+        setState(() {
+          isLoggedIn = true;
+          _buttonText = "Resumen";
+        });
+      } else {
+        isLoggedIn = true;
+        _buttonText = "Resumen";
+      }
       print("==================================================");
       print("🔑 BEARER TOKEN DE SANCTUM OBTENIDO Y GUARDADO:");
       print(token);
@@ -268,6 +303,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
+        extendBody: true,
         endDrawer: SideMenu(
           controller: webViewController,
           btnTextLogin: _buttonText,
@@ -308,7 +344,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _checkChipStatusForAnimal();
           },
         ),
-        floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+        floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
       ),
     );
   }
