@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -109,6 +110,9 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
 
+  static const MethodChannel _iosNotificationChannel =
+      MethodChannel('com.petdeveloper.bullyapp/notifications');
+
   bool _isInitialized = false;
   static const String _iosApnsEnvPrefsKey = 'fcm_ios_apns_env_v2';
   final Set<int> _scheduledDogIds = {};
@@ -119,6 +123,27 @@ class NotificationService {
 
   /// Almacena una URL pendiente si la app fue abierta desde estado Terminated
   static String? pendingTargetUrl;
+
+  /// Marca temporal del último clic en notificación para evitar que `resumed` sobrescriba la URL
+  static DateTime? _lastNotificationNavigationAt;
+  String? _lastDispatchedUrl;
+  DateTime? _lastDispatchedAt;
+
+  static void markNotificationNavigation() {
+    _lastNotificationNavigationAt = DateTime.now();
+  }
+
+  static bool shouldSuppressResumeRedirect() {
+    if (pendingTargetUrl != null && pendingTargetUrl!.isNotEmpty) {
+      return true;
+    }
+    if (_lastNotificationNavigationAt != null &&
+        DateTime.now().difference(_lastNotificationNavigationAt!) <
+            const Duration(seconds: 8)) {
+      return true;
+    }
+    return false;
+  }
 
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
     'high_importance_channel',
@@ -133,7 +158,8 @@ class NotificationService {
     print("🔔 [RASTREADOR FCM] $icon $message");
   }
 
-  /// Inicializa el servicio de notificaciones, permisos y manejadores de eventos con rastreador paso a paso.
+  /// Inicializa canales, listeners y captura de payload inicial rápido antes de runApp;
+  /// deja el registro remoto de permisos/tokens ejecutándose en segundo plano sin bloquear la UI.
   Future<void> initialize() async {
     if (_isInitialized) return;
     _isInitialized = true;
@@ -158,12 +184,8 @@ class NotificationService {
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       _logStep("PASO 2/9: Handler de segundo plano (Background) listo.", true);
 
-      // 2. Solicitar permisos de notificación (único punto en iOS)
-      _logStep("PASO 3/9: Solicitando permisos de notificación al usuario...", true);
-      await requestPermissions();
-
-      // 3. Inicializar Notificaciones Locales (desactivando solicitud duplicada en iOS)
-      _logStep("PASO 4/9: Inicializando plugin de notificaciones locales...", true);
+      // 2. Inicializar Notificaciones Locales (desactivando solicitud duplicada en iOS)
+      _logStep("PASO 3/9: Inicializando plugin de notificaciones locales...", true);
       const androidSettings =
           AndroidInitializationSettings('@mipmap/launcher_icon');
       const iosSettings = DarwinInitializationSettings(
@@ -202,17 +224,40 @@ class NotificationService {
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(_channel);
       }
-      _logStep("PASO 5/9: Notificaciones locales y canales del sistema listos.", true);
 
-      // 4. Configurar opciones de presentación en primer plano para iOS
+      // En iOS, restaurar AppDelegate como delegado principal tras inicializar flutter_local_notifications
+      // y conectar el puente nativo para toques en Foreground, Background y Terminated (SceneDelegate).
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await _setupIosNativeNotificationBridge();
+      }
+
+      // Verificar si la app se abrió desde cerrada al tocar una notificación local
+      try {
+        final launchDetails =
+            await _localNotifications.getNotificationAppLaunchDetails();
+        final String? localLaunchPayload =
+            launchDetails?.notificationResponse?.payload;
+        if ((launchDetails?.didNotificationLaunchApp ?? false) &&
+            localLaunchPayload != null &&
+            localLaunchPayload.isNotEmpty) {
+          final Map<String, dynamic> data =
+              Map<String, dynamic>.from(jsonDecode(localLaunchPayload));
+          _logStep("🚀 App abierta desde notificación local inicial", true);
+          _processPayloadData(data);
+        }
+      } catch (_) {}
+
+      _logStep("PASO 4/9: Notificaciones locales y puente nativo listos.", true);
+
+      // 3. Configurar opciones de presentación en primer plano para iOS
       await _messaging.setForegroundNotificationPresentationOptions(
         alert: true,
         badge: true,
         sound: true,
       );
-      _logStep("PASO 6/9: Opciones de presentación en primer plano configuradas.", true);
+      _logStep("PASO 5/9: Opciones de presentación en primer plano configuradas.", true);
 
-      // 5. Escuchar notificaciones en primer plano (Foreground)
+      // 4. Escuchar notificaciones en primer plano (Foreground)
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
         _logStep(
           "📩 Notificación recibida en FOREGROUND (id: ${message.messageId})",
@@ -232,9 +277,9 @@ class NotificationService {
         showNotificationFromRemoteMessage(message);
       });
 
-      // 6. Escuchar cuando el usuario toca la notificación con la app en segundo plano / foreground nativo
+      // 5. Escuchar cuando el usuario toca la notificación con la app en segundo plano / foreground nativo
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        _logStep("👉 Notificación tocada por el usuario", true);
+        _logStep("👉 Notificación tocada por el usuario (onMessageOpenedApp)", true);
         if (kDebugMode) {
           print("DATA (Payload completo): ${message.data}");
         }
@@ -247,13 +292,16 @@ class NotificationService {
         await subscribeToTopic('todos');
       });
 
-      // 7. Manejar notificación que abrió la app cuando estaba completamente cerrada (Terminated)
+      // 6. Respaldo FCM para notificación inicial desde estado Terminated
       try {
+        final timeoutDuration = defaultTargetPlatform == TargetPlatform.iOS
+            ? const Duration(milliseconds: 500)
+            : const Duration(seconds: 2);
         final initialMessage = await _messaging
             .getInitialMessage()
-            .timeout(const Duration(seconds: 2), onTimeout: () => null);
+            .timeout(timeoutDuration, onTimeout: () => null);
         if (initialMessage != null) {
-          _logStep("🚀 App abierta mediante notificación inicial (Terminated)", true);
+          _logStep("🚀 App abierta mediante notificación inicial FCM (Terminated)", true);
           _handleNotificationClick(initialMessage);
         }
       } catch (e) {
@@ -261,10 +309,54 @@ class NotificationService {
           print("Sin mensaje inicial o timeout en getInitialMessage(): $e");
         }
       }
-      _logStep("PASO 7/9: Escuchadores de eventos (Foreground, Background, Terminated) activos.", true);
+      _logStep("PASO 6/9: Escuchadores de eventos activos.", true);
 
-      // 8. En iOS, esperar realmente al Token APNs antes de solicitar el FCM Token
+      // 7-9. Solicitar permisos y registrar APNs/FCM en segundo plano sin congelar runApp
+      unawaited(_completePermissionsAndTokenSetup());
+    } catch (e) {
+      _logStep("❌ ERROR FATAL en inicialización de NotificationService: $e", false);
+    }
+  }
+
+  /// Conecta el canal nativo de iOS (AppDelegate / SceneDelegate) para recibir clics de notificaciones
+  /// de forma confiable en cualquier estado de la aplicación.
+  Future<void> _setupIosNativeNotificationBridge() async {
+    _iosNotificationChannel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onNotificationTapped' && call.arguments is Map) {
+        final Map<String, dynamic> payload =
+            Map<String, dynamic>.from(call.arguments as Map);
+        _logStep("👉 [iOS Bridge] Clic en notificación recibido desde nativo", true);
+        _processPayloadData(payload);
+      }
+    });
+
+    try {
+      await _iosNotificationChannel.invokeMethod('restoreNotificationDelegate');
+      final dynamic initialPayload = await _iosNotificationChannel
+          .invokeMethod('getInitialNotificationPayload');
+      if (initialPayload is Map && initialPayload.isNotEmpty) {
+        final Map<String, dynamic> payload =
+            Map<String, dynamic>.from(initialPayload);
+        _logStep("🚀 [iOS Bridge] Payload inicial capturado al abrir app cerrada", true);
+        _processPayloadData(payload);
+      }
+    } catch (e) {
+      _logStep("Aviso consultando puente nativo iOS de notificaciones: $e", false);
+    }
+  }
+
+  /// Ejecuta solicitud de permisos y obtención de tokens APNs/FCM sin bloquear la apertura de la UI.
+  Future<void> _completePermissionsAndTokenSetup() async {
+    try {
+      _logStep("PASO 7/9: Solicitando permisos de notificación al usuario...", true);
+      await requestPermissions();
+
+      // Reafirmar delegado en iOS por si algún diálogo alteró el centro de notificaciones
       if (defaultTargetPlatform == TargetPlatform.iOS) {
+        try {
+          await _iosNotificationChannel.invokeMethod('restoreNotificationDelegate');
+        } catch (_) {}
+
         _logStep("PASO 8/9 [iOS]: Esperando entrega del Token nativo APNs de Apple...", true);
         final apnsToken = await _waitForApnsToken();
         if (apnsToken == null) {
@@ -278,18 +370,16 @@ class NotificationService {
         await _refreshIosTokenIfEnvironmentChanged();
       }
 
-      // 9. Obtener el Token de FCM (ya con APNs garantizado en iOS)
       _logStep("PASO 9/9: Solicitando FCM Token a Firebase...", true);
       final token = await _initFcmToken();
 
-      // Suscribir automáticamente el dispositivo al tema comunitario "todos"
       if (token != null) {
         await subscribeToTopic('todos');
       }
 
       _logStep("🎉 COMPLETO: Flujo de inicialización de NotificationService finalizado.", true);
     } catch (e) {
-      _logStep("❌ ERROR FATAL en inicialización de NotificationService: $e", false);
+      _logStep("❌ Error en configuración asíncrona de tokens FCM: $e", false);
     }
   }
 
@@ -510,25 +600,79 @@ class NotificationService {
     _processPayloadData(message.data);
   }
 
-  /// Extrae la información del payload y genera el evento de navegación.
+  /// Extrae la información del payload (APNs nativo, FCM o local) y genera el evento de navegación sin duplicados.
   void _processPayloadData(Map<String, dynamic> data) {
     if (kDebugMode) {
       print("🔔 PROCESANDO NAVEGACIÓN O ACCIÓN POR NOTIFICACIÓN");
       print("Payload data: $data");
     }
 
-    final dynamic animalId = data['animal_id'] ?? data['id'] ?? data['dog_id'];
+    final Map<String, dynamic> normalized = Map<String, dynamic>.from(data);
+
+    // Si proviene de flutter_local_notifications en iOS, `payload` viene como JSON String dentro de userInfo
+    final dynamic nestedPayload = normalized['payload'];
+    if (nestedPayload is String && nestedPayload.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(nestedPayload);
+        if (decoded is Map) {
+          normalized.addAll(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    } else if (nestedPayload is Map) {
+      normalized.addAll(Map<String, dynamic>.from(nestedPayload));
+    }
+
+    // Si viene anidado bajo `data`
+    final dynamic nestedData = normalized['data'];
+    if (nestedData is String && nestedData.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(nestedData);
+        if (decoded is Map) {
+          normalized.addAll(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    } else if (nestedData is Map) {
+      normalized.addAll(Map<String, dynamic>.from(nestedData));
+    }
+
+    String? targetUrl;
+    final dynamic animalId = normalized['animal_id'] ??
+        normalized['animalId'] ??
+        normalized['id'] ??
+        normalized['dog_id'] ??
+        normalized['dogId'] ??
+        normalized['bully_id'];
+
     if (animalId != null && animalId.toString().trim().isNotEmpty) {
       final String idStr = animalId.toString().trim();
-      final String targetUrl = 'https://bullyapp.com.pe/bullys/$idStr';
-
-      if (kDebugMode) {
-        print("🔗 NAVEGACIÓN A URL OBJETIVO GENERADA: $targetUrl");
+      targetUrl = 'https://bullyapp.com.pe/bullys/$idStr';
+    } else {
+      final dynamic directUrl =
+          normalized['url'] ?? normalized['link'] ?? normalized['target_url'];
+      if (directUrl is String &&
+          directUrl.trim().startsWith('https://bullyapp.com.pe')) {
+        targetUrl = directUrl.trim();
       }
-
-      pendingTargetUrl = targetUrl;
-      selectNotificationStream.add(targetUrl);
     }
+
+    if (targetUrl == null || targetUrl.isEmpty) return;
+
+    final DateTime now = DateTime.now();
+    if (_lastDispatchedUrl == targetUrl &&
+        _lastDispatchedAt != null &&
+        now.difference(_lastDispatchedAt!) < const Duration(seconds: 2)) {
+      pendingTargetUrl ??= targetUrl;
+      markNotificationNavigation();
+      return;
+    }
+
+    _lastDispatchedUrl = targetUrl;
+    _lastDispatchedAt = now;
+    pendingTargetUrl = targetUrl;
+    markNotificationNavigation();
+
+    _logStep("🔗 Redirección por notificación generada: $targetUrl", true);
+    selectNotificationStream.add(targetUrl);
   }
 
   /// Consulta si la vacuna de un perro específico ya fue agendada previamente en este dispositivo.

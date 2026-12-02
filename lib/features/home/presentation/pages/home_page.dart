@@ -37,6 +37,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   String _buttonText = "Iniciar Sesión";
   bool _showFab = false;
+  String? _pendingWebViewUrl;
   StreamSubscription<String>? _notificationSubscription;
 
   final AuthLocalDataSource _authStorage = AuthLocalDataSource(
@@ -55,17 +56,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _listenToNotificationEvents() {
     _notificationSubscription =
         NotificationService.selectNotificationStream.stream.listen((targetUrl) {
-      if (mounted && targetUrl.isNotEmpty) {
-        debugPrint("🚀 Redirigiendo WebView a URL de notificación: $targetUrl");
-        if (webViewController != null) {
-          webViewController?.loadUrl(
-            urlRequest: URLRequest(url: WebUri(targetUrl)),
-          );
-        } else {
-          setState(() {
-            _targetUrl = targetUrl;
-          });
-        }
+      if (!mounted || targetUrl.isEmpty) return;
+
+      debugPrint("🚀 Redirigiendo WebView a URL de notificación: $targetUrl");
+
+      // Cerrar cualquier diálogo, menú o pantalla nativa abierta encima del WebView
+      Navigator.of(context).popUntil((route) => route.isFirst);
+
+      NotificationService.pendingTargetUrl = null;
+
+      if (webViewController != null) {
+        setState(() {
+          _hasError = false;
+          _targetUrl = targetUrl;
+        });
+        webViewController?.loadUrl(
+          urlRequest: URLRequest(url: WebUri(targetUrl)),
+        );
+      } else {
+        setState(() {
+          _hasError = false;
+          _targetUrl = targetUrl;
+          _pendingWebViewUrl = targetUrl;
+        });
       }
     });
   }
@@ -94,11 +107,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _buttonText = "Iniciar Sesión";
           }
 
-          // Si hay una URL pendiente generada por un toque en notificación, usarla
+          // Si hay una URL pendiente generada por un toque en notificación, priorizarla
           if (NotificationService.pendingTargetUrl != null &&
               NotificationService.pendingTargetUrl!.isNotEmpty) {
             _targetUrl = NotificationService.pendingTargetUrl!;
-            NotificationService.pendingTargetUrl = null; // Limpiar después de usar
+            NotificationService.markNotificationNavigation();
+            NotificationService.pendingTargetUrl = null;
           }
 
           _isCheckingInitialSession = false;
@@ -113,6 +127,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (NotificationService.pendingTargetUrl != null &&
               NotificationService.pendingTargetUrl!.isNotEmpty) {
             _targetUrl = NotificationService.pendingTargetUrl!;
+            NotificationService.markNotificationNavigation();
             NotificationService.pendingTargetUrl = null;
           }
 
@@ -134,14 +149,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _syncCookies();
     } else if (state == AppLifecycleState.resumed) {
-      // Si la app se reanuda debido a la interacción con una notificación, evitar sobreescribir la URL del perro
-      if (NotificationService.pendingTargetUrl != null &&
-          NotificationService.pendingTargetUrl!.isNotEmpty) {
+      // En iOS, `resumed` se ejecuta unos milisegundos antes de recibir el evento de clic en notificación.
+      await Future.delayed(const Duration(milliseconds: 450));
+      if (!mounted) return;
+
+      // Si la app se abrió o reanudó por una notificación, NO sobrescribir con el Home
+      if (NotificationService.shouldSuppressResumeRedirect()) {
         return;
       }
 
       if (!isLoggedIn) {
         try {
+          // Solo redirigir al inicio si el WebView seguía en la pantalla de login
+          final currentUri = await webViewController?.getUrl();
+          final String currentUrlStr = currentUri?.toString() ?? _targetUrl;
+          if (!UrlHelper.isLoginOrLogout(currentUrlStr)) {
+            return;
+          }
+
           final cookies = await CookieManager.instance().getCookies(
             url: WebUri("https://bullyapp.com.pe"),
           );
@@ -150,7 +175,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (!hasSession && cookies.isNotEmpty) {
             hasSession = cookies.any((c) => c.name.startsWith('remember_web'));
           }
-          if (hasSession && webViewController != null) {
+          if (hasSession &&
+              webViewController != null &&
+              !NotificationService.shouldSuppressResumeRedirect()) {
             await webViewController?.loadUrl(
               urlRequest: URLRequest(url: WebUri("https://bullyapp.com.pe")),
             );
@@ -322,7 +349,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   if (!_isCheckingInitialSession)
                     BullyWebView(
                       initialUrl: _targetUrl,
-                      onWebViewCreated: (controller) => webViewController = controller,
+                      onWebViewCreated: (controller) {
+                        webViewController = controller;
+                        if (_pendingWebViewUrl != null &&
+                            _pendingWebViewUrl!.isNotEmpty) {
+                          final urlToLoad = _pendingWebViewUrl!;
+                          _pendingWebViewUrl = null;
+                          controller.loadUrl(
+                            urlRequest: URLRequest(url: WebUri(urlToLoad)),
+                          );
+                        }
+                      },
                       onUrlChanged: _onUrlUpdated,
                       onLoadingChanged: (loading) => setState(() => _isLoading = loading),
                       onErrorOccurred: (error) => setState(() => _hasError = error),

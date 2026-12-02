@@ -20,7 +20,7 @@ void main() async {
   await Firebase.initializeApp();
   FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-  // Inicializar notificaciones y WorkManager antes de cargar la UI
+  // Preparar listeners y capturar payload inicial de notificaciones sin bloquear la UI con red/APNs
   await NotificationService.instance.initialize();
 
   final prefs = await SharedPreferences.getInstance();
