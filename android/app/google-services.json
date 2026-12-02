@@ -12,7 +12,20 @@
           "package_name": "com.pet_developer.bully_app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "1092766947408-lr7bgubp978v200knsjl8046p5d287d4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.pet_developer.bully_app",
+            "certificate_hash": "ba9c05695ec912779505fe7a1f319749412dc560"
+          }
+        },
+        {
+          "client_id": "1092766947408-dths3hkssdi98a07cb33bsi25bruq69v.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyAGm9tsEBoDaiCDFaET0XMjDFGvRV8Qi-g"
@@ -20,7 +33,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1092766947408-dths3hkssdi98a07cb33bsi25bruq69v.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "1092766947408-pdblt51j8ok9m625e2ckfoobqe0c8n7t.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.petdeveloper.bullyapp"
+              }
+            }
+          ]
         }
       }
     }
